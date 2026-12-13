@@ -1,6 +1,7 @@
 import gzip
 import http.client
 import os
+import re
 import threading
 import time
 import urllib.parse
@@ -24,7 +25,7 @@ class DownloadContext:
     Attributes:
         snapshot_url (str): The URL of the snapshot to download.
         headers (dict): HTTP headers for the request.
-        encoded_download_url (str): URL-encoded snapshot URL.
+        encoded_download_url (str): URL-encoded request target (path + query) of the snapshot.
         output_file (str): Path to the output file for the download.
         output_path (str): Directory path for waybackup output.
         response: HTTP response object.
@@ -50,14 +51,26 @@ class DownloadContext:
 
     def encode_url(self, url: str) -> str:
         """
-        URL-encode the given string, preserving certain safe characters.
+        Build the encoded request target (path + query) for a snapshot URL.
+
+        Only the path is returned: web.archive.org answers absolute-form request
+        targets ("GET https://...") with 429 (#63). URL delimiters such as "?", "&"
+        and "=" and existing percent-escapes are kept, otherwise queries end up
+        in the path and return 404 (#64). The fragment is dropped, as it is never
+        sent to the server.
 
         Args:
             url (str): The URL to encode.
         Returns:
-            str: The encoded URL.
+            str: The encoded request target.
         """
-        return urllib.parse.quote(url, safe=":/")
+        parts = urllib.parse.urlsplit(url)
+        target = parts.path or "/"
+        if parts.query:
+            target += "?" + parts.query
+        target = urllib.parse.quote(target, safe=":/?@!$&'()*+,;=%[]")
+        # escape a "%" that does not start a valid percent-escape
+        return re.sub(r"%(?![0-9A-Fa-f]{2})", "%25", target)
 
     @property
     def response_status_message(self):

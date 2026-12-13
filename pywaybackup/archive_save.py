@@ -27,7 +27,7 @@ def save_page(url: str):
         connection = http.client.HTTPSConnection("web.archive.org")
         headers = {"User-Agent": f"bitdruid-python-wayback-downloader/{version('pywaybackup')}"}
         vb.write(verbose=None, content="\nSaving page to the Wayback Machine...")
-        connection.request("GET", f"https://web.archive.org/save/{url}", headers=headers)
+        connection.request("GET", f"/save/{url}", headers=headers)
         vb.write(verbose=None, content=f"\n-----> Request sent -> URL: {url}")
         response = connection.getresponse()
         response_status = response.status

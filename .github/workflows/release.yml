@@ -1,0 +1,132 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+    paths: [pyproject.toml]
+  workflow_dispatch:
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      release: ${{ steps.version.outputs.release }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Compare pyproject version with tags
+        id: version
+        run: |
+          version=$(python3 -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if git rev-parse -q --verify "refs/tags/$version" >/dev/null; then
+            echo "release=false" >> "$GITHUB_OUTPUT"
+            echo "Version $version is already released, nothing to do."
+          else
+            echo "release=true" >> "$GITHUB_OUTPUT"
+            echo "Version $version is new, releasing."
+          fi
+
+  pypi:
+    needs: check
+    if: needs.check.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build wheel and source tarball
+        run: |
+          python -m pip install build
+          python -m build
+
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          password: ${{ secrets.pypi_pywaybackup }}
+          repository-url: https://upload.pypi.org/legacy/
+          skip-existing: true
+
+  binaries:
+    needs: check
+    if: needs.check.outputs.release == 'true'
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            suffix: linux
+            ext: ""
+          - os: windows-latest
+            suffix: windows
+            ext: ".exe"
+          - os: macos-latest
+            suffix: macos
+            ext: ""
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install . pyinstaller
+
+      - name: Build executable
+        run: pyinstaller --onefile --name waybackup --additional-hooks-dir=hooks pywaybackup/main.py
+
+      - name: Rename artifact
+        shell: bash
+        run: mv "dist/waybackup${{ matrix.ext }}" "dist/waybackup-${{ matrix.suffix }}${{ matrix.ext }}"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: waybackup-${{ matrix.suffix }}
+          path: dist/waybackup-${{ matrix.suffix }}${{ matrix.ext }}
+
+  release:
+    needs: [check, pypi, binaries]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Release notes from direct commits
+        run: |
+          prev=$(git describe --tags --abbrev=0)
+          # skip squashed PRs (subject ends with "(#123)"), --generate-notes lists them
+          git log "$prev..HEAD" --no-merges --format='- %s (%h)' | grep -v '(#[0-9]\+) ([0-9a-f]\+)$' > notes.md || true
+
+      - name: Create tag and GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          gh release create "$VERSION" artifacts/* \
+            --target "$GITHUB_SHA" \
+            --title "$VERSION" \
+            --notes-file notes.md \
+            --generate-notes
